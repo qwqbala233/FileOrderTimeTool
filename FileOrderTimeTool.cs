@@ -14,8 +14,8 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.8.5.3")]
-[assembly: System.Reflection.AssemblyFileVersion("1.8.5.3")]
+[assembly: System.Reflection.AssemblyVersion("1.8.7.1")]
+[assembly: System.Reflection.AssemblyFileVersion("1.8.7.1")]
 
 namespace FileOrderTimeTool
 {
@@ -52,6 +52,9 @@ namespace FileOrderTimeTool
     // ===== 文本调整区：界面备注和说明文字可优先在这里修改 =====
     static class UiText
     {
+        public const string AppTitle = "批量文件排序/重命名工具 v1.8.7.1";
+        public const string LatestAnchorTip = "基准是整组文件的最晚日期，其余日期按间隔往前推。";
+        public const string EarliestAnchorTip = "基准是整组文件的最早日期，其余日期按间隔往后推。";
         public const string DateFeatureDisabled = "请勾选“更改文件日期”选项";
         public const string DateFeatureTip = "启用后可批量修改文件的修改日期或创建日期数据。";
         public const string RenameFeatureTip = "启用后按左上→右下的顺序重命名全部或选中的文件。";
@@ -69,7 +72,7 @@ namespace FileOrderTimeTool
             {
                 if (!createdNew)
                 {
-                    NativeMethods.ActivateExistingInstance("批量文件排序/重命名工具", Application.ProductVersion);
+                    NativeMethods.ActivateExistingInstance(UiText.AppTitle, Application.ProductVersion);
                     return;
                 }
 
@@ -1642,8 +1645,12 @@ namespace FileOrderTimeTool
     {
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly List<ToolStripMenuItem> items = new List<ToolStripMenuItem>();
+        private readonly ToolStripMenuItem latestAnchor = new ToolStripMenuItem("最晚日期");
+        private readonly ToolStripMenuItem earliestAnchor = new ToolStripMenuItem("最早日期");
+        private readonly DateTime startupTime = DateTime.Now;
         private int selectedMode;
-        private DateTime customValue = DateTime.Now;
+        private bool useEarliestDate;
+        private DateTime? customValue;
         private bool pressed;
         private bool inactive;
         public event EventHandler SelectionChanged;
@@ -1662,8 +1669,13 @@ namespace FileOrderTimeTool
             TabStop = true;
             menu.ShowCheckMargin = true;
             menu.ShowImageMargin = false;
+            menu.ShowItemToolTips = true;
             menu.Renderer = new SortMenuRenderer();
-            string[] names = new string[] { "文件的最晚日期", "当前时间", "自定义" };
+            latestAnchor.ToolTipText = UiText.LatestAnchorTip;
+            earliestAnchor.ToolTipText = UiText.EarliestAnchorTip;
+            latestAnchor.Click += delegate { UseEarliestDate = false; };
+            earliestAnchor.Click += delegate { UseEarliestDate = true; };
+            string[] names = new string[] { GroupSourceName, "选中文件日期", "当前时间", "自定义时间" };
             for (int i = 0; i < names.Length; i++)
             {
                 int index = i;
@@ -1671,11 +1683,14 @@ namespace FileOrderTimeTool
                 item.Click += delegate
                 {
                     SelectedMode = index;
-                    if (index == 2) EditCustomValue();
+                    if (index == 3) EditCustomValue();
                 };
                 items.Add(item);
                 menu.Items.Add(item);
             }
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(latestAnchor);
+            menu.Items.Add(earliestAnchor);
             menu.Closed += delegate { Focus(); };
             RefreshChecks();
         }
@@ -1685,7 +1700,7 @@ namespace FileOrderTimeTool
             get { return selectedMode; }
             set
             {
-                int next = Math.Max(0, Math.Min(2, value));
+                int next = Math.Max(0, Math.Min(3, value));
                 if (selectedMode == next) { RefreshChecks(); Invalidate(); return; }
                 selectedMode = next;
                 RefreshChecks();
@@ -1694,19 +1709,36 @@ namespace FileOrderTimeTool
             }
         }
 
-        public DateTime CustomValue
+        public bool UseEarliestDate
         {
-            get { return customValue; }
-            set { customValue = value; Invalidate(); }
+            get { return useEarliestDate; }
+            set
+            {
+                if (useEarliestDate == value) return;
+                useEarliestDate = value;
+                RefreshChecks();
+                Invalidate();
+                if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+            }
+        }
+
+        public string AnchorName { get { return UseEarliestDate ? "最早日期" : "最晚日期"; } }
+        public string GroupSourceName { get { return "文件组" + AnchorName; } }
+        public DateTime? CustomValue { get { return customValue; } }
+        public bool MenuOpen { get { return menu.Visible; } }
+
+        public void SetSourceTips(string[] descriptions)
+        {
+            for (int i = 0; i < items.Count; i++) items[i].ToolTipText = descriptions[i];
         }
 
         private string DisplayText
         {
             get
             {
-                if (selectedMode == 1) return "当前时间";
-                if (selectedMode == 2) return customValue.ToString("yyyy-MM-dd HH:mm:ss");
-                return "文件的最晚日期";
+                if (selectedMode == 3 && customValue.HasValue)
+                    return customValue.Value.ToString("yyyy-MM-dd HH:mm:ss");
+                return items[selectedMode].Text;
             }
         }
 
@@ -1714,6 +1746,9 @@ namespace FileOrderTimeTool
 
         private void RefreshChecks()
         {
+            latestAnchor.Checked = !UseEarliestDate;
+            earliestAnchor.Checked = UseEarliestDate;
+            items[0].Text = GroupSourceName;
             for (int i = 0; i < items.Count; i++) items[i].Checked = i == selectedMode;
         }
 
@@ -1726,7 +1761,7 @@ namespace FileOrderTimeTool
 
         private void EditCustomValue()
         {
-            using (CustomDateTimeForm form = new CustomDateTimeForm(customValue))
+            using (CustomDateTimeForm form = new CustomDateTimeForm(customValue ?? startupTime))
             {
                 if (form.ShowDialog(FindForm()) != DialogResult.OK) return;
                 customValue = form.SelectedValue;
@@ -1737,7 +1772,7 @@ namespace FileOrderTimeTool
 
         public void Cycle(int step)
         {
-            SelectedMode = (SelectedMode + step + 3) % 3;
+            SelectedMode = (SelectedMode + step + 4) % 4;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1777,7 +1812,7 @@ namespace FileOrderTimeTool
             Invalidate();
             if (e.Button == MouseButtons.Left)
             {
-                if (selectedMode == 2 && e.X < Width - ArrowArea) EditCustomValue();
+                if (selectedMode == 3 && e.X < Width - ArrowArea) EditCustomValue();
                 else ShowMenu();
             }
             base.OnMouseUp(e);
@@ -1786,7 +1821,7 @@ namespace FileOrderTimeTool
         protected override void OnKeyDown(KeyEventArgs e)
         {
             if (inactive) { e.SuppressKeyPress = true; return; }
-            if (e.KeyCode == Keys.Enter && selectedMode == 2) { EditCustomValue(); e.SuppressKeyPress = true; return; }
+            if (e.KeyCode == Keys.Enter && selectedMode == 3) { EditCustomValue(); e.SuppressKeyPress = true; return; }
             if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space || (e.Alt && e.KeyCode == Keys.Down))
             { ShowMenu(); e.SuppressKeyPress = true; return; }
             base.OnKeyDown(e);
@@ -1922,7 +1957,7 @@ namespace FileOrderTimeTool
 
         public MainForm()
         {
-            Text = "批量文件排序/重命名工具";
+            Text = UiText.AppTitle;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             Width = 1180;
             Height = 820;
@@ -2031,7 +2066,7 @@ namespace FileOrderTimeTool
             lblLatestDateTitle.AutoSize = true;
             AddRowControl(topFirstLeft, lblLatestDateTitle, 0);
 
-            latestDateSelector.Width = SelectorWidth("0000-00-00 00:00:00");
+            latestDateSelector.Width = Math.Max(SelectorWidth("0000-00-00 00:00:00"), SelectorWidth("文件组最早日期"));
             latestDateSelector.Height = Ui.ButtonHeight;
             AddRowControl(topFirstLeft, latestDateSelector, Ui.GroupGap);
 
@@ -2530,7 +2565,7 @@ namespace FileOrderTimeTool
             {
                 UpdateDisabledControlToolTip(Control.MousePosition);
             }
-            if (message.Msg != WM_MOUSEWHEEL || IsDisposed || !Visible) return false;
+            if (message.Msg != WM_MOUSEWHEEL || IsDisposed || !Visible || latestDateSelector.MenuOpen) return false;
             int delta = unchecked((short)((long)message.WParam >> 16));
             if (delta == 0) return false;
             int step = delta > 0 ? -1 : 1;
@@ -2610,7 +2645,10 @@ namespace FileOrderTimeTool
             if (PointerOver(latestDateSelector, screenPoint))
             {
                 if (!chkDate.Checked) return true;
-                latestDateSelector.Cycle(step);
+                if (controlDown)
+                    latestDateSelector.UseEarliestDate = !latestDateSelector.UseEarliestDate;
+                else
+                    latestDateSelector.Cycle(step);
                 FocusCanvasSoon();
                 return true;
             }
@@ -2758,6 +2796,7 @@ namespace FileOrderTimeTool
             int selected = canvas.SelectedCount;
             bool dateEnabled = chkDate.Checked;
             lblOrder.Text = selected > 0 ? string.Format("已选：{0}个文件", selected) : string.Format("当前：{0}个文件", count);
+            lblLatestDateTitle.Text = latestDateSelector.AnchorName + "：";
             btnSort.Enabled = count > 1;
             btnFront.Enabled = selected > 0;
             btnEnd.Enabled = selected > 0;
@@ -2807,8 +2846,38 @@ namespace FileOrderTimeTool
                 toolTip.SetToolTip(lblDateModeTitle, "选择要更改的文件日期类型和日期顺序。");
                 toolTip.SetToolTip(btnDateMode, "普通滚轮：切换修改日期/创建日期。\r\nCtrl+滚轮：切换升序/降序。\r\n" +
                     (timeDescending ? "当前降序：左上第一个文件日期最新。" : "当前升序：右下最后一个文件日期最新。"));
-                toolTip.SetToolTip(lblLatestDateTitle, "本工具通过设置文件的“最晚日期”和日期的时间“间隔”来生成整组文件日期。\r\n这里设置的是整组文件中最晚日期，即最新的日期。");
-                toolTip.SetToolTip(latestDateSelector, "文件的最晚日期：读取全部导入文件中所选日期类型的最新值。\r\n当前时间：点击预览或应用更改时的电脑本地时间。\r\n自定义：点击日期部分进行编辑，点击右侧箭头切换来源。\r\n滚轮：切换日期来源。");
+                string anchorTip = latestDateSelector.UseEarliestDate ? UiText.EarliestAnchorTip : UiText.LatestAnchorTip;
+                toolTip.SetToolTip(lblLatestDateTitle, anchorTip + "\r\n用右侧菜单切换最早和最晚。");
+
+                string dateType = changeCreationDate ? "创建日期" : "修改日期";
+                string selectedDateTip = "只选一个文件，读取它的" + dateType + "作为整组的" + latestDateSelector.AnchorName + "。";
+                string[] sourceTips = new string[]
+                {
+                    "读取已导入文件中" + (latestDateSelector.UseEarliestDate ? "最早" : "最晚") + "的" + dateType + "作为基准。",
+                    selectedDateTip,
+                    "以点击“预览”或“应用更改”时的电脑本地时间为基准。",
+                    "手动设置基准日期和时间，点击“确定”后生效。"
+                };
+                latestDateSelector.SetSourceTips(sourceTips);
+
+                int mode = latestDateSelector.SelectedMode;
+                string currentTip = sourceTips[mode];
+                if (mode == 1)
+                {
+                    List<FileItem> selected = canvas.SelectedItemsInOrder;
+                    if (selected.Count == 1)
+                    {
+                        FileItem item = selected[0];
+                        DateTime value = changeCreationDate ? item.CreationTime : item.LastWriteTime;
+                        currentTip += "\r\n当前文件：" + item.Name + "\r\n当前日期：" +
+                            (value.Year < 1601 ? "无法读取" : value.ToString("yyyy-MM-dd HH:mm:ss"));
+                    }
+                    else
+                        currentTip += selected.Count == 0 ? "\r\n当前未选择文件。" : "\r\n当前选中了多个文件。";
+                }
+                if (mode == 3) currentTip += "\r\n点击文字编辑，点击右侧箭头打开菜单。";
+                toolTip.SetToolTip(latestDateSelector, currentTip +
+                    "\r\n普通滚轮：切换日期来源。\r\nCtrl+滚轮：切换最早日期/最晚日期。");
                 toolTip.SetToolTip(lblIntervalTitle, "设置相邻文件日期之间的间隔。");
                 toolTip.SetToolTip(numInterval, "设置相邻文件日期之间的间隔数值。");
                 toolTip.SetToolTip(btnUnit, "滚轮：切换秒/分。");
@@ -2989,17 +3058,49 @@ namespace FileOrderTimeTool
             return true;
         }
 
-        private DateTime GetLatestDate()
+        private DateTime ReadAnchorField(FileState state)
         {
-            if (latestDateSelector.SelectedMode == 1) return DateTime.Now;
-            if (latestDateSelector.SelectedMode == 2) return latestDateSelector.CustomValue;
-            DateTime latest = DateTime.MinValue;
-            foreach (FileItem item in canvas.Items)
+            return changeCreationDate ? state.CreationTime : state.LastWriteTime;
+        }
+
+        private bool TryGetAnchorDate(List<FileState> before, out DateTime anchor, out string error)
+        {
+            anchor = DateTime.Now;
+            error = null;
+            if (latestDateSelector.SelectedMode == 1)
             {
-                DateTime t = changeCreationDate ? item.CreationTime : item.LastWriteTime;
-                if (t > latest) latest = t;
+                List<FileState> selected = before.Where(state => state.Item.Selected).ToList();
+                if (selected.Count == 0)
+                {
+                    error = "请先选择一个文件作为文件组" + latestDateSelector.AnchorName + "的来源。";
+                    return false;
+                }
+                if (selected.Count > 1)
+                {
+                    error = "只能选择一个文件作为文件组" + latestDateSelector.AnchorName + "的来源。";
+                    return false;
+                }
+                anchor = ReadAnchorField(selected[0]);
+                return true;
             }
-            return latest == DateTime.MinValue ? DateTime.Now : latest;
+            if (latestDateSelector.SelectedMode == 2) return true;
+            if (latestDateSelector.SelectedMode == 3)
+            {
+                DateTime? customValue = latestDateSelector.CustomValue;
+                if (!customValue.HasValue)
+                {
+                    error = "请先设置自定义时间。";
+                    return false;
+                }
+                anchor = customValue.Value;
+                return true;
+            }
+            if (before.Count > 0)
+            {
+                IEnumerable<DateTime> dates = before.Select(ReadAnchorField);
+                anchor = latestDateSelector.UseEarliestDate ? dates.Min() : dates.Max();
+            }
+            return true;
         }
 
         private TimeSpan GetInterval()
@@ -3039,16 +3140,17 @@ namespace FileOrderTimeTool
                 if (!ValidateRenameTargets(renameTargets, out error)) return false;
             }
 
-            DateTime latest = DateTime.Now;
-            TimeSpan interval = TimeSpan.FromSeconds(1);
-            if (chkDate.Checked) { latest = GetLatestDate(); interval = GetInterval(); }
-
-            int total = canvas.Items.Count;
-            for (int i = 0; i < total; i++)
+            bool changeLastWrite = chkDate.Checked && !changeCreationDate;
+            bool changeCreation = chkDate.Checked && changeCreationDate;
+            foreach (FileItem item in canvas.Items)
             {
-                FileItem item = canvas.Items[i];
                 bool involved = chkDate.Checked || renameTargets.ContainsKey(item);
                 if (!involved) continue;
+                if (!File.Exists(item.Path))
+                {
+                    error = "无法访问文件：\r\n" + item.Path;
+                    return false;
+                }
                 DateTime oldLastWrite;
                 DateTime oldCreation;
                 try
@@ -3058,37 +3160,53 @@ namespace FileOrderTimeTool
                 }
                 catch (Exception ex) { error = "无法读取文件日期：\r\n" + item.Path + "\r\n" + ex.Message; return false; }
                 string identity = FileIdentityHelper.TryGet(item.Path);
-                bool changeLastWrite = chkDate.Checked && !changeCreationDate;
-                bool changeCreation = chkDate.Checked && changeCreationDate;
                 before.Add(new FileState { Item = item, Path = item.Path, LastWriteTime = oldLastWrite, CreationTime = oldCreation,
                     ChangeLastWriteTime = changeLastWrite, ChangeCreationTime = changeCreation, Identity = identity });
-                string targetPath = renameTargets.ContainsKey(item) ? renameTargets[item] : item.Path;
-                int distanceFromLatest = timeDescending ? i : total - 1 - i;
-                DateTime targetDate = chkDate.Checked ? SafeSubtract(latest, interval, distanceFromLatest, out error) : oldLastWrite;
-                if (error != null) return false;
-                after.Add(new FileState { Item = item, Path = targetPath,
-                    LastWriteTime = changeLastWrite ? targetDate : oldLastWrite,
-                    CreationTime = changeCreation ? targetDate : oldCreation,
-                    ChangeLastWriteTime = changeLastWrite, ChangeCreationTime = changeCreation, Identity = identity });
+            }
+
+            DateTime anchor = default(DateTime);
+            TimeSpan interval = TimeSpan.Zero;
+            if (chkDate.Checked)
+            {
+                if (!TryGetAnchorDate(before, out anchor, out error)) return false;
+                interval = GetInterval();
+            }
+
+            int lastIndex = before.Count - 1;
+            for (int i = 0; i < before.Count; i++)
+            {
+                FileState state = before[i];
+                DateTime targetDate = anchor;
+                if (chkDate.Checked)
+                {
+                    int ascendingIndex = timeDescending ? lastIndex - i : i;
+                    int offset = latestDateSelector.UseEarliestDate ? ascendingIndex : ascendingIndex - lastIndex;
+                    if (!TryOffsetDate(anchor, interval, offset, out targetDate, out error)) return false;
+                }
+                string targetPath;
+                if (!renameTargets.TryGetValue(state.Item, out targetPath)) targetPath = state.Path;
+                after.Add(new FileState { Item = state.Item, Path = targetPath,
+                    LastWriteTime = changeLastWrite ? targetDate : state.LastWriteTime,
+                    CreationTime = changeCreation ? targetDate : state.CreationTime,
+                    ChangeLastWriteTime = changeLastWrite, ChangeCreationTime = changeCreation, Identity = state.Identity });
             }
             return true;
         }
 
-        private DateTime SafeSubtract(DateTime latest, TimeSpan interval, int index, out string error)
+        private static bool TryOffsetDate(DateTime anchor, TimeSpan interval, int offset, out DateTime result, out string error)
         {
             error = null;
+            result = anchor;
             try
             {
-                long ticks = checked(interval.Ticks * (long)index);
-                DateTime result = latest.Subtract(TimeSpan.FromTicks(ticks));
-                if (result.Year < 1601) { error = "设置的间隔过大，最早文件的日期早于 Windows 文件日期可用范围。"; return latest; }
-                return result;
+                long ticks = checked(interval.Ticks * offset);
+                result = anchor.AddTicks(ticks);
+                if (result.ToUniversalTime().Year >= 1601) return true;
             }
-            catch
-            {
-                error = "设置的日期范围过大，请缩小间隔。";
-                return latest;
-            }
+            catch (OverflowException) { }
+            catch (ArgumentOutOfRangeException) { }
+            error = "生成的文件日期超出可用范围，请调整基准日期或缩小间隔。";
+            return false;
         }
 
         private bool ValidateBaseFileName(string name, out string error)
@@ -3482,7 +3600,6 @@ namespace FileOrderTimeTool
             cmbUnit.SelectedIndex = 0;
             cmbSort.SelectedIndex = 0;
             cmbDirection.SelectedIndex = 0;
-            latestDateSelector.CustomValue = DateTime.Now;
             timeDescending = true;
             changeCreationDate = false;
             helpShown = false;
@@ -3501,8 +3618,17 @@ namespace FileOrderTimeTool
                 int unit;
                 int desc;
                 int windowWidth, windowHeight, windowMaximized, creationMode, helpWasShown;
-                if (d.ContainsKey("StartMode") && int.TryParse(d["StartMode"], out start)) latestDateSelector.SelectedMode = Math.Max(0, Math.Min(2, start));
+                if (d.ContainsKey("LatestDateMode") && int.TryParse(d["LatestDateMode"], out start))
+                    latestDateSelector.SelectedMode = Math.Max(0, Math.Min(3, start));
+                else if (d.ContainsKey("StartMode") && int.TryParse(d["StartMode"], out start))
+                {
+                    // v1.8.5.3 及更早版本：0=文件组最晚日期，1=当前时间，2=自定义。
+                    // v1.8.6.1 在第二项插入“选中文件日期”，升级时迁移旧编号。
+                    latestDateSelector.SelectedMode = start <= 0 ? 0 : (start == 1 ? 2 : 3);
+                }
                 if (d.ContainsKey("Interval") && decimal.TryParse(d["Interval"], NumberStyles.Number, CultureInfo.InvariantCulture, out interval)) numInterval.Value = Math.Max(numInterval.Minimum, Math.Min(numInterval.Maximum, interval));
+                string earliest;
+                if (d.TryGetValue("UseEarliestDate", out earliest)) latestDateSelector.UseEarliestDate = earliest == "1";
                 if (d.ContainsKey("Unit") && int.TryParse(d["Unit"], out unit)) cmbUnit.SelectedIndex = Math.Max(0, Math.Min(1, unit));
                 if (d.ContainsKey("TimeDescending") && int.TryParse(d["TimeDescending"], out desc)) timeDescending = desc != 0;
                 if (d.ContainsKey("ChangeCreationDate") && int.TryParse(d["ChangeCreationDate"], out creationMode)) changeCreationDate = creationMode != 0;
@@ -3564,7 +3690,8 @@ namespace FileOrderTimeTool
             {
                 Directory.CreateDirectory(SettingsDir);
                 List<string> lines = new List<string>();
-                lines.Add("StartMode=" + latestDateSelector.SelectedMode.ToString(CultureInfo.InvariantCulture));
+                lines.Add("LatestDateMode=" + latestDateSelector.SelectedMode.ToString(CultureInfo.InvariantCulture));
+                lines.Add("UseEarliestDate=" + (latestDateSelector.UseEarliestDate ? "1" : "0"));
                 lines.Add("Interval=" + numInterval.Value.ToString(CultureInfo.InvariantCulture));
                 lines.Add("Unit=" + cmbUnit.SelectedIndex.ToString(CultureInfo.InvariantCulture));
                 lines.Add("TimeDescending=" + (timeDescending ? "1" : "0"));
@@ -3601,12 +3728,20 @@ namespace FileOrderTimeTool
         };
         private readonly string[] bodies = new string[]
         {
-            UiText.HelpApplicationQuestion + "\r\n\r\n" + UiText.HelpFirstQuestion + "\r\n\r\n问：什么是“最晚日期”和“间隔”？\r\n答：本工具先确定整组文件中最新的日期，再按照间隔逐个向前计算其他文件的日期。\r\n\r\n问：“文件的最晚日期”读取哪一种日期？\r\n答：“修改模式：修改日期”时读取全部导入文件中最新的修改日期；切换到创建日期时读取最新的创建日期。\r\n\r\n问：“当前时间”是什么？\r\n答：它是点击“预览”或“应用更改”时电脑显示的本地时间。预览与实际应用之间如果间隔较久，应用时会重新读取当前时间。\r\n\r\n问：选择文件会影响哪些操作？\r\n答：“更改文件日期”始终处理全部导入文件。文件名和扩展名重命名在有选择时只处理选中文件，没有选择时处理全部文件。",
-            "1. 把文件从资源管理器直接拖入主窗口。\r\n\r\n2. 使用排序、移动按钮或拖动卡片调整视觉顺序。\r\n\r\n3. 勾选需要的功能：更改文件日期、更改扩展名或批量重命名。\r\n\r\n4. 更改日期时选择修改模式、最晚日期来源和间隔。\r\n\r\n5. 先点“预览”核对，再点“应用更改”。",
+            UiText.HelpApplicationQuestion + "\r\n\r\n" + UiText.HelpFirstQuestion
+                + "\r\n\r\n问：“最晚日期”和“最早日期”有什么区别？\r\n答：" + UiText.LatestAnchorTip + UiText.EarliestAnchorTip
+                + "升序从旧到新分配日期，降序从新到旧分配日期。"
+                + "\r\n\r\n问：“文件组最晚日期”或“文件组最早日期”读取哪种日期？\r\n答：读取全部导入文件中最晚或最早的日期，具体读取修改日期还是创建日期由“修改模式”决定。"
+                + "\r\n\r\n问：“选中文件日期”怎样使用？\r\n答：在文件区只选一个文件。预览或应用时，读取它的修改日期或创建日期作为基准。基准最终分配给哪个文件，由最早／最晚和升降序决定。"
+                + "\r\n\r\n问：“当前时间”是什么？\r\n答：它是点击“预览”或“应用更改”时电脑显示的本地时间，两次点击会分别取值。"
+                + "\r\n\r\n问：选择文件会影响哪些操作？\r\n答：“更改文件日期”始终处理全部导入文件。文件名和扩展名重命名在有选择时只处理选中文件，没有选择时处理全部文件。",
+            "1. 把文件从资源管理器直接拖入主窗口。\r\n\r\n2. 使用排序、移动按钮或拖动卡片调整视觉顺序。\r\n\r\n3. 勾选需要的功能：更改文件日期、更改扩展名或批量重命名。\r\n\r\n4. 更改日期时选择修改模式、最早或最晚日期、日期来源和间隔。\r\n\r\n5. 先点“预览”核对，再点“应用更改”。",
             "只接受文件；文件夹会被忽略，重复文件不会再次加入。图片和视频缩略图由 Windows 提供。\r\n\r\n双击图片会在程序内部打开大图。使用 ← / → 或窗口底部按钮，按照主界面当前视觉顺序切换图片；视频和其他文件仍由系统默认程序打开。\r\n\r\n文件名最多显示两行，悬停卡片可以查看完整文件名。Delete 只从工具列表移除，不删除磁盘文件。",
             "单击：只选一个。\r\nCtrl+单击：追加或取消选择。\r\nShift+单击：连续选择。\r\n空白处拖动：框选。\r\nCtrl+A：全选。\r\n右键缩略图区：取消全部选择。\r\n\r\n拖动一个或多个已选文件时，蓝色插入线表示整组最终位置。鼠标停在文件区上方或下方时会持续自动滚动。“移到最前”和“移到最后”会保留选中组内部的顺序。\r\n\r\n从资源管理器拖入的新文件也会显示蓝色插入线，可直接插入指定位置；拖到末尾空白处则添加到最后。多选文件会保持资源管理器中的原顺序，不会因鼠标从其中某个文件开始拖动而循环移位。拖入过程中保持左键按下时，也可以使用鼠标滚轮浏览文件区域；鼠标停在文件区上方或下方时会持续自动滚动。",
             "排序框只负责选择排序依据和升降序，不会持续限制文件顺序。选择后需要点击右侧“✓”执行一次排序；排序完成后，仍可继续拖动或使用移动按钮自定义排列。\r\n\r\n排序菜单的分隔线上方是文件名、修改日期、创建日期、文件大小和文件类型；下方是升序和降序。圆点表示当前依据和方向。\r\n\r\n鼠标位于排序框时，滚轮切换排序依据，Ctrl+滚轮切换升降序。使用快捷键 Tab+↑/↓ 可直接切换排序依据，Ctrl+Tab+↑/↓ 可直接切换升降序。\r\n\r\n有选择时，排序会整理选中文件并把它们聚到最前；没有选择时处理全部文件。第二排其他图标依次为移到最前、移到最后、移除、撤销和重做；最右侧两个带文件标记的图标用于撤销更改和重做更改。",
-            "“修改模式：修改日期/创建日期”决定要写入哪一种 Windows 文件日期，升序/降序决定日期排列方向。“更改文件日期”始终处理全部导入文件。\r\n\r\n鼠标位于修改模式框时，滚轮切换日期类型，Ctrl+滚轮切换升降序。降序表示左上第一个文件日期最新，升序表示右下最后一个文件日期最新。\r\n\r\n最晚日期来源包括“文件的最晚日期”“当前时间”和“自定义”，可用滚轮切换。自定义状态点击日期部分可编辑，点击右侧箭头可打开菜单。",
+            "“修改模式”决定写入修改日期还是创建日期。降序时左上第一个文件日期最新，升序时右下最后一个文件日期最新。“更改文件日期”始终处理全部导入文件。鼠标位于修改模式框时，滚轮切换日期类型，Ctrl+滚轮切换升降序。"
+                + "\r\n\r\n日期菜单横线上方可选“文件组最晚日期／文件组最早日期”“选中文件日期”“当前时间”和“自定义时间”，横线下方可选“最晚日期”或“最早日期”。在日期来源框上，普通滚轮切换来源，Ctrl+滚轮切换最早和最晚，左侧标题随之更新。"
+                + "\r\n\r\n选择“自定义时间”后，必须在设置窗点“确定”，日期框才显示具体时间，预览和应用才能使用它。点击文字可重新编辑，点击右侧箭头可打开菜单。切换来源或最早／最晚时保留本次已确认的时间。重启会恢复上次的来源和最早／最晚设置，自定义时间需要重新确认。",
             "扩展名：勾选“更改扩展名”，输入 jpg 或 .jpg 均可。扩展名输入框为空时不会执行，也不会删除原扩展名。\r\n\r\n文件名：勾选“批量重命名”，输入名称，框选其中一段纯数字，再点“设置递增”。例如框选“旅行照片1”中的“1”，会生成旅行照片1至旅行照片9，然后生成旅行照片10、旅行照片11……；框选“旅行照片01”中的“01”，则会生成旅行照片01至旅行照片09，然后生成旅行照片10、旅行照片11……。原数字位数只是编号的最少位数，超过该位数时会自然增加，不会截断。\r\n\r\n两项可以单独或同时使用。程序会在执行前检查重名和已有文件，绝不会覆盖。",
             "“预览”只显示计划结果，不会写入文件。表格会显示最终文件名以及所选的修改日期或创建日期。\r\n\r\n“应用更改”可以一次完成日期、文件名和扩展名操作。确认窗口默认选中“确定”，直接按 Enter 可以继续。\r\n\r\n执行前会检查路径、文件标识、修改日期、创建日期和目标名称；发现外部变化或冲突时停止。",
             "“撤销/重做”只处理主界面中的排列操作。\r\n\r\n“撤销更改/重做更改”处理已经写入磁盘的日期、文件名和扩展名，并在本次运行期间保留多级历史。新的磁盘操作会清空磁盘重做记录。\r\n\r\n如果文件在程序外被移动、改名或改变日期，安全检查会停止操作。",
@@ -3615,7 +3750,7 @@ namespace FileOrderTimeTool
 
         public HelpForm()
         {
-            Text = "使用说明 - 批量文件排序/重命名工具 v1.8.5.3 测试版";
+            Text = "使用说明 - " + UiText.AppTitle + " 测试版";
             ClientSize = new Size(760, 540);
             MinimumSize = new Size(620, 440);
             StartPosition = FormStartPosition.CenterParent;
